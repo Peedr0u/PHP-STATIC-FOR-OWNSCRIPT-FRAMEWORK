@@ -722,20 +722,70 @@ function os_read($label, $default = '')
     }
 }
 
+function os_is_windows_os(): bool
+{
+    return DIRECTORY_SEPARATOR === '\\' || stripos(PHP_OS, 'WIN') === 0;
+}
+
+function os_read_key_windows(): string
+{
+    $cmd = "powershell -NoProfile -Command \"\$k=\$Host.UI.RawUI.ReadKey('NoEcho,IncludeKeyDown'); if(\$k.VirtualKeyCode -eq 38){'UP'} elseif(\$k.VirtualKeyCode -eq 40){'DOWN'} elseif(\$k.VirtualKeyCode -eq 13){'ENTER'} elseif(\$k.VirtualKeyCode -eq 27){'ESC'} else {Write-Output \$k.Character}\"";
+    $out = trim((string) @shell_exec($cmd));
+    return $out;
+}
+
 function os_choose($label, array $options, $default = 1)
 {
     $count = count($options);
     $index = max(0, min($count - 1, ((int) $default) - 1));
 
+    // Windows fallback: arrows via PowerShell ReadKey
     if (!os_raw_on()) {
+        if (os_is_windows_os() && os_have('powershell')) {
+            echo PHP_EOL . os_bold($label) . PHP_EOL;
+            echo os_gray('  (↑/↓ and Enter)') . PHP_EOL;
+            $render = function ($idx) use ($options) {
+                foreach ($options as $i => $option) {
+                    $active = ($i === $idx);
+                    $prefix = $active ? os_cyan('> ') : '  ';
+                    $text = $active ? os_bold($option) : $option;
+                    echo "\033[2K" . $prefix . $text . PHP_EOL;
+                }
+            };
+            $render($index);
+            while (true) {
+                $key = os_read_key_windows();
+                if ($key === 'UP') {
+                    $index = ($index - 1 + $count) % $count;
+                } elseif ($key === 'DOWN') {
+                    $index = ($index + 1) % $count;
+                } elseif ($key === 'ENTER') {
+                    echo PHP_EOL;
+                    return $index + 1;
+                } elseif ($key === 'ESC') {
+                    echo PHP_EOL;
+                    return $index + 1;
+                } else {
+                    continue;
+                }
+                echo "\033[" . $count . "A";
+                $render($index);
+            }
+        }
+
+        // Final fallback: numbered
         echo PHP_EOL . os_bold($label) . PHP_EOL;
         foreach ($options as $i => $option) {
-            $mark = ($i === $index) ? '*' : ' ';
-            echo '  ' . $mark . ' ' . $option . PHP_EOL;
+            echo '  ' . ($i + 1) . ') ' . $option . PHP_EOL;
         }
-        // simple non-tty fallback: pick default
-        echo os_gray('  (non-interactive: using default)') . PHP_EOL;
-        return $index + 1;
+        while (true) {
+            $value = os_read('Choose', (string) ($index + 1));
+            if (ctype_digit($value)) {
+                $n = (int) $value;
+                if ($n >= 1 && $n <= $count) return $n;
+            }
+            echo os_red('  invalid option.') . PHP_EOL;
+        }
     }
 
     echo PHP_EOL . os_bold($label) . PHP_EOL;
@@ -4345,6 +4395,35 @@ function os_build()
  * SUPPORT COMMANDS
  * ===================================================================== */
 
+function os_uninstall()
+{
+    echo PHP_EOL . os_cyan('UNINSTALL') . PHP_EOL;
+    if (PHP_OS_FAMILY === 'Windows' || DIRECTORY_SEPARATOR === '\\') {
+        $installDir = getenv('LOCALAPPDATA') ? getenv('LOCALAPPDATA') . '\\OwnScript' : '';
+        $binDir = $installDir !== '' ? $installDir . '\\bin' : '';
+        if ($binDir !== '') {
+            $ps = "$p=[Environment]::GetEnvironmentVariable('Path','User');"
+                . "$parts=$p.Split(';') | Where-Object { \$_ -and \$_ -ne " . "'" . $binDir . "'" . " };"
+                . "$n=($parts -join ';'); if($n -ne $p){[Environment]::SetEnvironmentVariable('Path',$n,'User')}";
+            @exec('powershell -NoProfile -Command ' . escapeshellarg($ps));
+        }
+        if ($installDir !== '' && is_dir($installDir)) {
+            @exec('cmd /c rmdir /s /q ' . escapeshellarg($installDir));
+        }
+        os_ok('OwnScript removed (Windows install).');
+        return;
+    }
+
+    $home = os_home();
+    $launcher = $home . '/.local/bin/ownscript';
+    $share = $home . '/.local/share/ownscript';
+    if (is_file($launcher)) @unlink($launcher);
+    if (is_dir($share)) @exec('rm -rf -- ' . escapeshellarg($share));
+    os_ok('OwnScript removed.');
+    echo os_gray('Removed: ' . $launcher) . PHP_EOL;
+    echo os_gray('Removed: ' . $share) . PHP_EOL;
+}
+
 function os_server_down()
 {
     $state = os_state_load();
@@ -4531,6 +4610,9 @@ function os_dispatch($command)
             break;
         case 'server down':
             os_server_down();
+            break;
+        case 'uninstall':
+            os_uninstall();
             break;
         case 'status':
             os_status();
