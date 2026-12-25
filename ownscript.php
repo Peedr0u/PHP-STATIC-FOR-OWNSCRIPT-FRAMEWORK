@@ -724,17 +724,53 @@ function os_read($label, $default = '')
 
 function os_choose($label, array $options, $default = 1)
 {
-    echo PHP_EOL . os_bold($label) . PHP_EOL;
-    foreach ($options as $i => $option) {
-        echo '  ' . ($i + 1) . ') ' . $option . PHP_EOL;
-    }
-    while (true) {
-        $value = os_read('Choose', (string) $default);
-        if (ctype_digit($value)) {
-            $n = (int) $value;
-            if ($n >= 1 && $n <= count($options)) return $n;
+    $count = count($options);
+    $index = max(0, min($count - 1, ((int) $default) - 1));
+
+    if (!os_raw_on()) {
+        echo PHP_EOL . os_bold($label) . PHP_EOL;
+        foreach ($options as $i => $option) {
+            $mark = ($i === $index) ? '*' : ' ';
+            echo '  ' . $mark . ' ' . $option . PHP_EOL;
         }
-        echo os_red('  invalid option.') . PHP_EOL;
+        // simple non-tty fallback: pick default
+        echo os_gray('  (non-interactive: using default)') . PHP_EOL;
+        return $index + 1;
+    }
+
+    echo PHP_EOL . os_bold($label) . PHP_EOL;
+    echo os_gray('  (↑/↓ and Enter)') . PHP_EOL;
+    $render = function ($idx) use ($options) {
+        foreach ($options as $i => $option) {
+            $active = ($i === $idx);
+            $prefix = $active ? os_cyan('> ') : '  ';
+            $text = $active ? os_bold($option) : $option;
+            echo "\033[2K" . $prefix . $text . PHP_EOL;
+        }
+    };
+
+    $render($index);
+    try {
+        while (true) {
+            $key = os_read_key();
+            if ($key === "\033[A" || $key === 'k') {
+                $index = ($index - 1 + $count) % $count;
+            } elseif ($key === "\033[B" || $key === 'j') {
+                $index = ($index + 1) % $count;
+            } elseif ($key === "\n" || $key === "\r") {
+                echo PHP_EOL;
+                return $index + 1;
+            } elseif ($key === 'q' || $key === "\004" || $key === "\003") {
+                echo PHP_EOL;
+                return $index + 1;
+            } else {
+                continue;
+            }
+            echo "\033[" . $count . "A";
+            $render($index);
+        }
+    } finally {
+        os_raw_off();
     }
 }
 
@@ -2256,12 +2292,7 @@ function os_new_app()
         $platformChoice = os_choose('Platform:', [
             'Linux',
             'Windows',
-            'Android (coming soon)',
         ], 1);
-        if ($platformChoice === 3) {
-            os_warn('Android generation is not available yet.');
-            return;
-        }
         $platform = $platformChoice === 2 ? 'windows' : 'linux';
     }
 
@@ -2304,7 +2335,7 @@ function os_new_app()
                 echo os_gray('Linux static: native Firefox window bar (tabs/extra UI hidden).') . PHP_EOL;
             } else {
                 $choice = os_choose('Window buttons:', [
-                    'OwnScript custom buttons (recommended)',
+                    'OwnScript custom buttons',
                     'Native Firefox window bar',
                 ], 1);
                 $buttons = ($choice === 2) ? 'native' : 'custom';
@@ -2328,7 +2359,7 @@ function os_new_app()
                 if (os_port_in_use($port)) { os_error('Port ' . $port . ' is busy.'); return; }
             }
         } else {
-            $portMode = os_choose('Server port:', ['Automatic (recommended, picks a free port at runtime)', 'Fixed port'], 1);
+            $portMode = os_choose('Server port:', ['Automatic (picks a free port at runtime)', 'Fixed port'], 1);
             if ($portMode === 1) {
                 $port = 0;
                 os_ok('Port: auto (free port at runtime)');
