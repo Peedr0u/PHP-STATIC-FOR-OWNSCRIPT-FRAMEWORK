@@ -48,9 +48,10 @@ function os_red($t)    { return os_paint('0;31', $t); }
 function os_gray($t)   { return os_paint('0;90', $t); }
 function os_bold($t)   { return os_paint('1;37', $t); }
 
-function os_error($message) { fwrite(STDERR, os_red('[x] ' . $message) . PHP_EOL); }
-function os_ok($message)    { echo os_green('[ok] ' . $message) . PHP_EOL; }
-function os_warn($message)  { echo os_yellow('[!] ' . $message) . PHP_EOL; }
+function os_error($message) { fwrite(STDERR, os_red('❌ ' . $message) . PHP_EOL); }
+function os_ok($message)    { echo os_green('✅ ' . $message) . PHP_EOL; }
+function os_warn($message)  { echo os_yellow('⚠️  ' . $message) . PHP_EOL; }
+function os_note($message)   { echo os_cyan('🔷 ' . $message) . PHP_EOL; }
 
 /* =====================================================================
  * WROUDE CODE EMBEDDED
@@ -164,7 +165,7 @@ function process_arguments(int $pid): array
 {
     $line = @file_get_contents('/proc/' . $pid . '/cmdline');
     if (!is_string($line) || $line === '') return [];
-    return array_values(array_filter(explode("\0", $line), static fn($v) => $v !== ''));
+    return array_values(array_filter(explode("\0", $line), static function ($v) { return $v !== ''; }));
 }
 
 function is_php_server(int $pid): bool
@@ -677,6 +678,7 @@ function os_have($bin)
 
 function os_mkdir($dir)
 {
+    if (DIRECTORY_SEPARATOR === '\\') $dir = str_replace('/', '\\', $dir);
     if (is_dir($dir)) return;
     if (!@mkdir($dir, 0775, true) && !is_dir($dir)) {
         throw new RuntimeException('Could not create directory: ' . $dir);
@@ -685,6 +687,7 @@ function os_mkdir($dir)
 
 function os_put($path, $content, $mode = null)
 {
+    if (DIRECTORY_SEPARATOR === '\\') $path = str_replace('/', '\\', $path);
     os_mkdir(dirname($path));
     $tmp = $path . '.tmp.' . getmypid();
     if (@file_put_contents($tmp, $content) === false) {
@@ -692,7 +695,9 @@ function os_put($path, $content, $mode = null)
     }
     if (!@rename($tmp, $path)) {
         @unlink($tmp);
-        throw new RuntimeException('Could not save: ' . $path);
+        @copy($tmp, $path);
+        @unlink($tmp);
+        if (!is_file($path)) throw new RuntimeException('Could not save: ' . $path);
     }
     if ($mode !== null) @chmod($path, $mode);
 }
@@ -712,7 +717,7 @@ function os_read($label, $default = '')
 {
     $suffix = ($default !== '') ? ' [' . $default . ']' : '';
     while (true) {
-        echo $label . $suffix . ': ';
+        echo os_yellow('📁 ' . $label . $suffix . ': ');
         $line = fgets(STDIN);
         if ($line === false) { echo PHP_EOL; exit(0); }
         $value = trim($line);
@@ -773,13 +778,16 @@ function os_choose($label, array $options, $default = 1)
             }
         }
 
-        // Final fallback: numbered
+        // Final fallback: numbered input (no default recommendation)
         echo PHP_EOL . os_bold($label) . PHP_EOL;
         foreach ($options as $i => $option) {
             echo '  ' . ($i + 1) . ') ' . $option . PHP_EOL;
         }
         while (true) {
-            $value = os_read('Choose', (string) ($index + 1));
+            echo '> ';
+            $line = fgets(STDIN);
+            if ($line === false) { echo PHP_EOL; exit(0); }
+            $value = trim($line);
             if (ctype_digit($value)) {
                 $n = (int) $value;
                 if ($n >= 1 && $n <= $count) return $n;
@@ -828,7 +836,7 @@ function os_confirm($label, $default = true)
 {
     $suffix = $default ? ' [Y/n]' : ' [y/N]';
     while (true) {
-        echo $label . $suffix . ': ';
+        echo os_yellow('📁 ' . $label . $suffix . ': ');
         $line = fgets(STDIN);
         if ($line === false) { echo PHP_EOL; exit(0); }
         $value = strtolower(trim($line));
@@ -1027,7 +1035,6 @@ function os_finder_draw($title, $dir, array $entries, $index, &$offset)
 
 function os_finder_fallback($start, $title)
 {
-    os_warn('No TTY available: text mode.');
     $path = os_read($title . ' (path)', $start);
     $path = os_expand_home($path);
     if (!is_dir($path)) {
@@ -1291,7 +1298,7 @@ function os_ensure_tool_bundle()
     $tmp = rtrim(sys_get_temp_dir(), '/') . '/ownscript-bundle-' . getmypid();
     $extract = $tmp . '/extract';
     $out = $tmp . '/out';
-    @exec('rm -rf -- ' . escapeshellarg($tmp));
+    os_rrm($tmp);
     os_mkdir($extract);
     os_mkdir($out . '/usr/bin');
     os_mkdir($out . '/usr/lib');
@@ -1324,16 +1331,16 @@ function os_ensure_tool_bundle()
     }
 
     if (!$ok || !os_tool_bundle_ready($out)) {
-        @exec('rm -rf -- ' . escapeshellarg($tmp));
+        os_rrm($tmp);
         return null;
     }
 
     os_mkdir(dirname($cache));
-    @exec('rm -rf -- ' . escapeshellarg($cache));
+    os_rrm($cache);
     if (!@rename($out, $cache)) {
         @exec('cp -a ' . escapeshellarg($out) . ' ' . escapeshellarg($cache));
     }
-    @exec('rm -rf -- ' . escapeshellarg($tmp));
+    os_rrm($tmp);
     if (!os_tool_bundle_ready($cache)) return null;
     os_ok('Compatible tool bundle ready: ' . $cache);
     return $cache;
@@ -2254,12 +2261,8 @@ function os_create_project($name, $parent, $modality, $buttons, $port, $platform
                 'TOKEN_PARAM' => OWNSCRIPT_TOKEN_PARAM,
                 'TOKEN_VALUE' => OWNSCRIPT_TOKEN_VALUE,
             ]));
-            $winLauncher = os_apps_dir() . '/bin/ownscript-webview2-launcher.exe';
-            if (!is_file($winLauncher)) $winLauncher = os_apps_dir() . '/bin/ownscript-win-launcher.exe';
-            if (is_file($winLauncher)) {
-                @copy($winLauncher, $project . '/' . $name . '.exe');
-                @chmod($project . '/' . $name . '.exe', 0755);
-            }
+            os_ensure_windows_launcher($project);
+            os_ensure_webview2_loader($project);
         }
 
         os_put($share . '/profile/user.js', $GLOBALS['OS_PROFILE_JS']);
@@ -2317,7 +2320,7 @@ function os_create_project($name, $parent, $modality, $buttons, $port, $platform
             os_copy_tool_bundle($project);
         }
     } catch (Throwable $error) {
-        if (is_dir($project)) @exec('rm -rf -- ' . escapeshellarg($project));
+        if (is_dir($project)) os_rrm($project);
         throw $error;
     }
 
@@ -2414,16 +2417,15 @@ function os_new_app()
                 $port = 0;
                 os_ok('Port: auto (free port at runtime)');
             } else {
-                $suggestion = os_suggest_port(8283);
                 while (true) {
-                    $value = os_read('Local server port', (string) $suggestion);
+                    $value = os_read('Local server port');
                     $port = (int) $value;
                     if ($port < 1024 || $port > 65535) {
                         os_error('Port must be between 1024 and 65535.');
                         continue;
                     }
                     if (os_port_in_use($port)) {
-                        os_error('Port ' . $port . ' is busy. Suggestion: ' . os_suggest_port($port + 1));
+                        os_error('Port ' . $port . ' is busy. Try: ' . os_suggest_port($port + 1));
                         continue;
                     }
                     break;
@@ -2465,19 +2467,23 @@ function os_new_app()
     }
 
     echo PHP_EOL;
-    os_ok('Project created: ' . $project);
+    os_ok('Project "' . $name . '" created successfully!');
+    echo os_green('📁 Structure created:') . PHP_EOL;
+    echo '   ├── ' . $name . '/' . PHP_EOL;
     if ($platform === 'windows') {
-        echo '   |-- ' . $name . '.exe' . PHP_EOL;
-        echo '   |-- ' . $name . '.cmd' . PHP_EOL;
-        echo '   |-- launcher.ps1' . PHP_EOL;
+        if (is_file($project . '/' . $name . '.exe')) {
+            echo '   │   ├── ' . $name . '.exe' . PHP_EOL;
+        }
+        echo '   │   ├── ' . $name . '.cmd' . PHP_EOL;
+        echo '   │   ├── launcher.ps1' . PHP_EOL;
     } else {
-        echo '   |-- AppRun' . PHP_EOL;
+        echo '   │   ├── AppRun' . PHP_EOL;
     }
-    echo '   |-- ' . $name . '.desktop' . PHP_EOL;
-    echo '   |-- ownscript.json' . PHP_EOL;
-    echo '   `-- usr/share/' . $name . '/' . PHP_EOL;
-    echo '       |-- app/' . PHP_EOL;
-    echo '       `-- profile/' . PHP_EOL;
+    echo '   │   ├── ' . $name . '.desktop' . PHP_EOL;
+    echo '   │   ├── ownscript.json' . PHP_EOL;
+    echo '   │   └── usr/share/' . $name . '/' . PHP_EOL;
+    echo '   │       ├── app/' . PHP_EOL;
+    echo '   │       └── profile/' . PHP_EOL;
     if ($modality !== 'static') {
         if ((int)$port === 0) {
             $local = 'http://127.0.0.1:<auto-port>/' . ($modality === 'server' ? ('?' . OWNSCRIPT_TOKEN_PARAM . '=' . OWNSCRIPT_TOKEN_VALUE) : '');
@@ -2487,9 +2493,9 @@ function os_new_app()
                 $local .= '?' . OWNSCRIPT_TOKEN_PARAM . '=' . OWNSCRIPT_TOKEN_VALUE;
             }
         }
-        echo PHP_EOL . '   Local URL: ' . os_cyan($local) . PHP_EOL;
+        echo PHP_EOL . os_cyan('🌐 Local URL: ') . $local . PHP_EOL;
     }
-    echo PHP_EOL . os_gray('Next: play  -  build') . PHP_EOL;
+    echo PHP_EOL . os_yellow('👉 Next: ') . 'play  |  build' . PHP_EOL;
 }
 /* =====================================================================
  * play
@@ -2643,6 +2649,23 @@ function os_play()
     $manifest = os_manifest($project);
     $modality = $manifest['modality'] ?? null;
     $appDir = os_app_dir($project);
+
+    if (PHP_OS_FAMILY === 'Windows' || DIRECTORY_SEPARATOR === '\\') {
+        $exe = $project . '/' . $name . '.exe';
+        $cmd = $project . '/' . $name . '.cmd';
+        if (is_file($exe)) {
+            @pclose(@popen('start "" ' . escapeshellarg($exe), 'r'));
+            os_ok('Launched: ' . $exe);
+            return;
+        }
+        if (is_file($cmd)) {
+            @pclose(@popen('start "" ' . escapeshellarg($cmd), 'r'));
+            os_ok('Launched: ' . $cmd);
+            return;
+        }
+        os_error('No Windows launcher found (.exe/.cmd).');
+        return;
+    }
 
     if ($modality === null) {
         $modality = is_file($appDir . '/index.php') ? 'server' : 'static';
@@ -3425,7 +3448,7 @@ function os_ensure_firefox_windows()
     if ($code !== 0 || !is_file($tmp)) { @unlink($tmp); os_error('Windows Firefox download failed.'); return null; }
 
     $extract = rtrim(sys_get_temp_dir(), '/') . '/ownscript-firefox-win-extract-' . getmypid();
-    @exec('rm -rf -- ' . escapeshellarg($extract));
+    os_rrm($extract);
     os_mkdir($extract);
     echo os_gray('Extracting Windows Firefox...') . PHP_EOL;
     $code = 0;
@@ -3439,14 +3462,14 @@ function os_ensure_firefox_windows()
         if ($found !== '') $src = dirname($found);
     }
     if (!is_file($src . '/firefox.exe')) {
-        @exec('rm -rf -- ' . escapeshellarg($extract));
+        os_rrm($extract);
         os_error('Windows Firefox extraction failed (firefox.exe not found).');
         return null;
     }
-    @exec('rm -rf -- ' . escapeshellarg($dest));
+    os_rrm($dest);
     os_mkdir(dirname($dest));
     @exec('cp -a ' . escapeshellarg($src) . ' ' . escapeshellarg($dest));
-    @exec('rm -rf -- ' . escapeshellarg($extract));
+    os_rrm($extract);
     if (!is_file($binary)) { os_error('Windows Firefox install failed.'); return null; }
     os_write_policies($dest);
     os_ok('Windows Firefox installed in ' . $dest);
@@ -3466,11 +3489,11 @@ function os_ensure_vcruntime_windows($phpDir)
     echo os_gray('Downloading Microsoft VC++ runtime (for Windows PHP)...') . PHP_EOL;
     $code = 0;
     passthru('curl -L --fail --retry 3 --progress-bar -o ' . escapeshellarg($redist) . ' https://aka.ms/vs/17/release/vc_redist.x64.exe', $code);
-    if ($code !== 0 || !is_file($redist)) { @exec('rm -rf -- ' . escapeshellarg($tmp)); return false; }
+    if ($code !== 0 || !is_file($redist)) { os_rrm($tmp); return false; }
     // extract burn container then inner cab payloads
     @exec('cd ' . escapeshellarg($tmp) . ' && ' . escapeshellarg($seven) . ' x -y -t# ' . escapeshellarg($redist) . ' >/dev/null 2>&1');
     $cab = $tmp . '/4.cab';
-    if (!is_file($cab)) { @exec('rm -rf -- ' . escapeshellarg($tmp)); return false; }
+    if (!is_file($cab)) { os_rrm($tmp); return false; }
     @exec('cd ' . escapeshellarg($tmp) . ' && ' . escapeshellarg($seven) . ' x -y ' . escapeshellarg($cab) . ' -oinner >/dev/null 2>&1');
     // a12 = vcRuntimeMinimum_amd64 cab, a13 = vcRuntimeAdditional_amd64 cab
     foreach (['inner/a12', 'inner/a13'] as $p) {
@@ -3492,7 +3515,7 @@ function os_ensure_vcruntime_windows($phpDir)
         $s = $tmp . '/dlls/' . $src;
         if (is_file($s)) @copy($s, rtrim($phpDir, '/') . '/' . $dst);
     }
-    @exec('rm -rf -- ' . escapeshellarg($tmp));
+    os_rrm($tmp);
     return is_file($dll);
 }
 
@@ -3697,7 +3720,7 @@ function os_ensure_makensis()
     }
 
     $base = os_apps_dir() . '/nsis';
-    @exec('rm -rf -- ' . escapeshellarg($base));
+    os_rrm($base);
     os_mkdir($base);
     os_mkdir(os_apps_dir() . '/bin');
 
@@ -3723,7 +3746,7 @@ function os_ensure_makensis()
             . ' 2>/dev/null || ar p ' . escapeshellarg($deb) . ' data.tar.gz | tar -xz -C ' . escapeshellarg($base) . ' 2>/dev/null';
         @exec($cmd, $out, $code);
     }
-    @exec('rm -rf -- ' . escapeshellarg($tmp));
+    os_rrm($tmp);
 
     $real = $base . '/usr/bin/makensis';
     $nsisdir = $base . '/usr/share/nsis';
@@ -3947,7 +3970,7 @@ function os_ensure_webview2_loader($project)
         return $dest;
     }
     // Try to download from NuGet package
-    $tmp = os_tmp_dir() . '/webview2loader_' . uniqid();
+    $tmp = rtrim(sys_get_temp_dir(), '/\\') . DIRECTORY_SEPARATOR . 'ownscript-webview2loader-' . getmypid();
     @mkdir($tmp, 0775, true);
     $nupkg = $tmp . '/wv2.nupkg';
     $url = 'https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/1.0.2903.40';
@@ -3958,12 +3981,12 @@ function os_ensure_webview2_loader($project)
         if (is_file($dest) && filesize($dest) > 10000) {
             @mkdir(os_apps_dir() . '/bin', 0775, true);
             @copy($dest, $cached);
-            @exec('rm -rf -- ' . escapeshellarg($tmp));
+            os_rrm($tmp);
             os_ok('WebView2Loader.dll downloaded.');
             return $dest;
         }
     }
-    @exec('rm -rf -- ' . escapeshellarg($tmp));
+    os_rrm($tmp);
     os_warn('WebView2Loader.dll not found (WebView2 host may fail if runtime loader is missing).');
     return null;
 }
@@ -4002,7 +4025,7 @@ function os_build_windows_zip($project, $name, $version)
     $out = $dist . '/' . $name . '-' . $version . '-windows-x86_64.zip';
     @unlink($out);
     $build = $project . '/build/windows';
-    @exec('rm -rf -- ' . escapeshellarg($build));
+    os_rrm($build);
     os_mkdir($build . '/' . $name);
     $stage = $build . '/' . $name;
     foreach ([$name . '.exe', $name . '.cmd', 'launcher.ps1', $name . '.desktop', $name . '.png', $name . '.ico', 'ownscript.json', 'README.md', 'WebView2Loader.dll'] as $f) {
@@ -4032,7 +4055,7 @@ function os_build_windows_nsis($project, $name, $version)
     $out = $dist . '/' . $outFile;
     @unlink($out);
     $stage = $project . '/build/windows-nsis/' . $name;
-    @exec('rm -rf -- ' . escapeshellarg($project . '/build/windows-nsis'));
+    os_rrm($project . '/build/windows-nsis');
     os_mkdir($stage);
     foreach ([$name . '.exe', $name . '.cmd', 'launcher.ps1', $name . '.desktop', $name . '.png', $name . '.ico', 'ownscript.json', 'README.md', 'WebView2Loader.dll'] as $f) {
         if (file_exists($project . '/' . $f)) @exec('cp -a ' . escapeshellarg($project . '/' . $f) . ' ' . escapeshellarg($stage . '/'));
@@ -4094,7 +4117,7 @@ function os_build_nfpm($project, $name, $version, $format)
     $out = $dist . '/' . $name . '-' . $version . '-linux-x86_64.' . $ext;
     @unlink($out);
     $stage = $project . '/build/nfpm';
-    @exec('rm -rf -- ' . escapeshellarg($stage));
+    os_rrm($stage);
     $root = $stage . '/root/opt/' . $name;
     os_mkdir($root);
     os_mkdir($stage . '/root/usr/share/applications');
@@ -4320,7 +4343,7 @@ function os_build()
     $appDir = $build . '/' . $name . '.AppDir';
     $dist = $project . '/dist';
     $firefoxDest = $appDir . '/usr/share/' . $name . '/bin/firefox';
-    @exec('rm -rf -- ' . escapeshellarg($appDir));
+    os_rrm($appDir);
     os_mkdir($firefoxDest);
     os_mkdir($dist);
     $iconFile = os_project_icon($project, $manifest);
@@ -4395,6 +4418,22 @@ function os_build()
  * SUPPORT COMMANDS
  * ===================================================================== */
 
+function os_rrm($path)
+{
+    if ($path === '' || $path === '/' || $path === '\\') return;
+    if (!file_exists($path) && !is_link($path)) return;
+    if (DIRECTORY_SEPARATOR === '\\') {
+        $p = str_replace('/', '\\', $path);
+        if (is_dir($path) && !is_link($path)) {
+            @exec('cmd /c rmdir /s /q ' . escapeshellarg($p));
+        } else {
+            @unlink($path);
+        }
+        return;
+    }
+    os_rrm($path);
+}
+
 function os_uninstall()
 {
     echo PHP_EOL . os_cyan('UNINSTALL') . PHP_EOL;
@@ -4418,7 +4457,7 @@ function os_uninstall()
     $launcher = $home . '/.local/bin/ownscript';
     $share = $home . '/.local/share/ownscript';
     if (is_file($launcher)) @unlink($launcher);
-    if (is_dir($share)) @exec('rm -rf -- ' . escapeshellarg($share));
+    if (is_dir($share)) os_rrm($share);
     os_ok('OwnScript removed.');
     echo os_gray('Removed: ' . $launcher) . PHP_EOL;
     echo os_gray('Removed: ' . $share) . PHP_EOL;
@@ -4486,12 +4525,12 @@ function os_doctor()
     echo PHP_EOL . os_cyan('DOCTOR') . PHP_EOL;
 
     $phpOk = version_compare(PHP_VERSION, '8.1', '>=');
-    echo ($phpOk ? os_green('[ok]') : os_red('[x]')) . ' PHP ' . PHP_VERSION . PHP_EOL;
+    echo ($phpOk ? os_green('✅') : os_red('❌')) . ' PHP ' . PHP_VERSION . PHP_EOL;
 
     $extensions = ['json', 'mbstring', 'curl', 'openssl', 'sqlite3', 'zip', 'sockets'];
     foreach ($extensions as $extension) {
         $ok = extension_loaded($extension);
-        echo ($ok ? os_green('[ok]') : os_yellow('[!]')) . ' extension ' . $extension . PHP_EOL;
+        echo ($ok ? os_green('✅') : os_yellow('⚠️ ')) . ' extension ' . $extension . PHP_EOL;
     }
 
     $tools = [
@@ -4504,44 +4543,44 @@ function os_doctor()
     ];
     foreach ($tools as $tool => $use) {
         $ok = os_have($tool);
-        echo ($ok ? os_green('[ok]') : os_yellow('[!]')) . ' ' . $tool . ' - ' . $use . PHP_EOL;
+        echo ($ok ? os_green('✅') : os_yellow('⚠️ ')) . ' ' . $tool . ' - ' . $use . PHP_EOL;
     }
 
     $bundle = os_tool_bundle_find();
-    echo ($bundle !== null ? os_green('[ok]') : os_yellow('[!]')) . ' tool bundle: '
+    echo ($bundle !== null ? os_green('✅') : os_yellow('⚠️ ')) . ' tool bundle: '
         . ($bundle !== null ? $bundle : 'not ready (build downloads a compatible one)') . PHP_EOL;
-    echo (os_have('wmctrl') ? os_green('[ok]') : os_yellow('[!]')) . ' wmctrl (system)' . PHP_EOL;
-    echo (os_have('xdotool') ? os_green('[ok]') : os_yellow('[!]')) . ' xdotool (system)' . PHP_EOL;
+    echo (os_have('wmctrl') ? os_green('✅') : os_yellow('⚠️ ')) . ' wmctrl (system)' . PHP_EOL;
+    echo (os_have('xdotool') ? os_green('✅') : os_yellow('⚠️ ')) . ' xdotool (system)' . PHP_EOL;
 
     $firefox = os_firefox_binary();
-    echo ($firefox ? os_green('[ok]') : os_yellow('[!]')) . ' Firefox: '
+    echo ($firefox ? os_green('✅') : os_yellow('⚠️ ')) . ' Firefox: '
         . ($firefox ?: 'not found (build downloads it)') . PHP_EOL;
 
     if ($firefox) {
         $policyFile = dirname($firefox) . '/distribution/policies.json';
         $hasPolicy = is_file($policyFile);
-        echo ($hasPolicy ? os_green('[ok]') : os_yellow('[!]')) . ' Firefox policies: '
+        echo ($hasPolicy ? os_green('✅') : os_yellow('⚠️ ')) . ' Firefox policies: '
             . ($hasPolicy ? $policyFile : 'not written yet (play and build create it)') . PHP_EOL;
     }
 
     $staticPhp = os_apps_dir() . '/php/php';
     $hasStaticPhp = is_file($staticPhp) && is_executable($staticPhp);
-    echo ($hasStaticPhp ? os_green('[ok]') : os_yellow('[!]')) . ' static PHP: '
+    echo ($hasStaticPhp ? os_green('✅') : os_yellow('⚠️ ')) . ' static PHP: '
         . ($hasStaticPhp ? $staticPhp : 'not found (build downloads it)') . PHP_EOL;
 
     $tool = os_apps_dir() . '/bin/appimagetool';
     $systemTool = trim((string) @shell_exec('command -v appimagetool 2>/dev/null'));
     $toolPath = os_appimagetool_works($tool) ? $tool : (os_appimagetool_works($systemTool) ? $systemTool : '');
-    echo ($toolPath !== '' ? os_green('[ok]') : os_yellow('[!]')) . ' appimagetool: '
+    echo ($toolPath !== '' ? os_green('✅') : os_yellow('⚠️ ')) . ' appimagetool: '
         . ($toolPath !== '' ? $toolPath : 'not found (build installs it with curl)') . PHP_EOL;
     $nfpm = is_file(os_apps_dir().'/bin/nfpm') ? os_apps_dir().'/bin/nfpm' : trim((string)@shell_exec('command -v nfpm 2>/dev/null'));
-    echo ($nfpm !== '' ? os_green('[ok]') : os_yellow('[!]')) . ' nFPM: ' . ($nfpm !== '' ? $nfpm : 'not found (build can install it with curl)') . PHP_EOL;
+    echo ($nfpm !== '' ? os_green('✅') : os_yellow('⚠️ ')) . ' nFPM: ' . ($nfpm !== '' ? $nfpm : 'not found (build can install it with curl)') . PHP_EOL;
     $makensis = trim((string)@shell_exec('command -v makensis 2>/dev/null'));
-    echo ($makensis !== '' ? os_green('[ok]') : os_yellow('[!]')) . ' NSIS (makensis): ' . ($makensis !== '' ? $makensis : 'not found (needed for Windows .exe setup)') . PHP_EOL;
+    echo ($makensis !== '' ? os_green('✅') : os_yellow('⚠️ ')) . ' NSIS (makensis): ' . ($makensis !== '' ? $makensis : 'not found (needed for Windows .exe setup)') . PHP_EOL;
 
     $fuse = os_has_fuse_runtime();
     $distro = os_linux_id();
-    echo ($fuse ? os_green('[ok]') : os_yellow('[!]')) . ' FUSE runtime: ' . ($fuse ? 'present' : 'missing (AppImage double-click may fail)') . PHP_EOL;
+    echo ($fuse ? os_green('✅') : os_yellow('⚠️ ')) . ' FUSE runtime: ' . ($fuse ? 'present' : 'missing (AppImage double-click may fail)') . PHP_EOL;
     if (!$fuse) {
         if ($distro === 'fedora') {
             echo '   ' . os_gray('Fedora fix: sudo dnf install fuse-libs') . PHP_EOL;
@@ -4552,7 +4591,7 @@ function os_doctor()
         }
     }
 
-    echo ($GLOBALS['OS_COLOR'] ? os_green('[ok]') : os_yellow('[!]')) . ' ANSI colors: '
+    echo ($GLOBALS['OS_COLOR'] ? os_green('✅') : os_yellow('⚠️ ')) . ' ANSI colors: '
         . ($GLOBALS['OS_COLOR'] ? 'enabled' : 'disabled (no TTY or NO_COLOR)') . PHP_EOL;
     echo PHP_EOL . os_gray('Apps:   ' . os_apps_dir()) . PHP_EOL;
     echo os_gray('Config: ' . os_config_dir()) . PHP_EOL;
@@ -4560,38 +4599,45 @@ function os_doctor()
 
 function os_version()
 {
-    echo os_cyan('OwnScript ' . OWNSCRIPT_VERSION) . PHP_EOL;
+    echo os_cyan('📦 OwnScript Framework version: ' . OWNSCRIPT_VERSION) . PHP_EOL;
+    echo os_cyan('📅 Release: 2026') . PHP_EOL;
 }
 
-function os_info()
+function os_info($message = null)
 {
-    echo os_cyan('OWNSCRIPT') . PHP_EOL;
-    echo '   Version:  ' . OWNSCRIPT_VERSION . PHP_EOL;
-    echo '   Apps:     ' . os_apps_dir() . PHP_EOL;
-    echo '   Config:   ' . os_config_dir() . PHP_EOL;
-    echo '   Profiles: ' . os_profiles_dir() . PHP_EOL;
-    echo '   Firefox:  ' . (os_firefox_binary() ?: 'not installed') . PHP_EOL;
+    if ($message !== null) {
+        echo os_cyan('🔷 ' . $message) . PHP_EOL;
+        return;
+    }
+    echo PHP_EOL . os_cyan('📋 OWNSCRIPT FRAMEWORK INFO') . PHP_EOL;
+    echo '   🔖 Version:   ' . OWNSCRIPT_VERSION . PHP_EOL;
+    echo '   👨‍💻 Developer: ' . OWNSCRIPT_DISTRIBUTOR_NAME . PHP_EOL;
+    echo '   🔗 GitHub:    ' . OWNSCRIPT_DISTRIBUTOR_CONTACT . PHP_EOL;
+    echo '   📁 Apps:      ' . os_apps_dir() . PHP_EOL;
+    echo '   ⚙️  Config:    ' . os_config_dir() . PHP_EOL;
+    echo '   🧩 Profiles:  ' . os_profiles_dir() . PHP_EOL;
+    echo '   🦊 Firefox:   ' . (os_firefox_binary() ?: 'not installed') . PHP_EOL;
 }
 
 function os_help()
 {
-    echo PHP_EOL . os_cyan('COMMANDS') . PHP_EOL;
-    echo '  new app       create a Linux project' . PHP_EOL;
-    echo '  play          pick a project and open it in Firefox' . PHP_EOL;
-    echo '  build         build package (AppImage/deb/rpm/tar.gz/exe)' . PHP_EOL;
-    echo '  server down   stop servers started by OwnScript' . PHP_EOL;
-    echo '  status        show active servers' . PHP_EOL;
-    echo '  doctor        check the environment' . PHP_EOL;
-    echo '  version       show the version' . PHP_EOL;
-    echo '  info          show paths and state' . PHP_EOL;
-    echo '  help          show this help' . PHP_EOL;
-    echo '  stop          exit OwnScript' . PHP_EOL;
-    echo PHP_EOL . os_gray('You can also run: php ownscript.php help') . PHP_EOL;
+    echo PHP_EOL . os_cyan('📖 OWNSCRIPT FRAMEWORK - COMMANDS') . PHP_EOL;
+    echo os_yellow('  new app       ') . '- Create a new project' . PHP_EOL;
+    echo os_yellow('  play          ') . '- Pick a project and run it' . PHP_EOL;
+    echo os_yellow('  build         ') . '- Build package (AppImage/deb/rpm/tar.gz/exe)' . PHP_EOL;
+    echo os_yellow('  server down   ') . '- Stop servers started by OwnScript' . PHP_EOL;
+    echo os_yellow('  status        ') . '- Show active servers' . PHP_EOL;
+    echo os_yellow('  doctor        ') . '- Check the environment' . PHP_EOL;
+    echo os_yellow('  version       ') . '- Show framework version' . PHP_EOL;
+    echo os_yellow('  info          ') . '- Show paths and state' . PHP_EOL;
+    echo os_yellow('  help          ') . '- Show this help menu' . PHP_EOL;
+    echo os_yellow('  stop          ') . '- Exit OwnScript' . PHP_EOL;
+    echo PHP_EOL . os_gray('💡 Tip: you can also run: php ownscript.php help') . PHP_EOL;
 }
 
 function os_stop()
 {
-    echo os_green('Goodbye.') . PHP_EOL;
+    echo os_green('👋 Goodbye! Thanks for using OwnScript Framework.') . PHP_EOL;
     exit(0);
 }
 
@@ -4643,7 +4689,7 @@ function os_dispatch($command)
 function os_repl()
 {
     while (true) {
-        echo os_green('Enter command: ');
+        echo os_green('🔷 Enter command: ');
         $line = fgets(STDIN);
         if ($line === false) {
             echo PHP_EOL;
