@@ -2263,6 +2263,9 @@ function os_create_project($name, $parent, $modality, $buttons, $port, $platform
             ]));
             os_ensure_windows_launcher($project);
             os_ensure_webview2_loader($project);
+            if ($modality !== 'static' || is_file($project . '/usr/share/' . $name . '/app/index.php')) {
+                os_bundle_php_windows($project);
+            }
         }
 
         os_put($share . '/profile/user.js', $GLOBALS['OS_PROFILE_JS']);
@@ -3559,8 +3562,14 @@ function os_ensure_php_windows()
         passthru('unzip -q -o ' . escapeshellarg($tmp) . ' -d ' . escapeshellarg($dest), $code);
     } else {
         $seven = os_have('7z') ? '7z' : (os_have('7za') ? '7za' : '');
-        if ($seven === '') { @unlink($tmp); os_error('unzip or 7z required.'); return null; }
-        passthru(escapeshellarg($seven) . ' x -y ' . escapeshellarg($tmp) . ' -o' . escapeshellarg($dest) . ' >/dev/null', $code);
+        if ($seven !== '') {
+            passthru(escapeshellarg($seven) . ' x -y ' . escapeshellarg($tmp) . ' -o' . escapeshellarg($dest) . ' >' . os_null(), $code);
+        } elseif (DIRECTORY_SEPARATOR === '\\' && os_have('powershell')) {
+            $ps = "Expand-Archive -LiteralPath '" . str_replace("'", "''", $tmp) . "' -DestinationPath '" . str_replace("'", "''", $dest) . "' -Force";
+            passthru('powershell -NoProfile -Command ' . escapeshellarg($ps), $code);
+        } else {
+            @unlink($tmp); os_error('unzip or 7z required.'); return null;
+        }
     }
     @unlink($tmp);
     if (!is_file($binary)) { os_error('Windows PHP extraction failed.'); return null; }
@@ -3574,8 +3583,12 @@ function os_bundle_firefox_windows($project)
     $src = os_ensure_firefox_windows();
     if ($src === null) return null;
     $dest = rtrim($project, '/') . '/firefox';
-    os_mkdir($dest);
-    @exec('cp -a ' . escapeshellarg($src) . '/. ' . escapeshellarg($dest . '/'));
+    if (DIRECTORY_SEPARATOR === '\\') {
+        os_copy_dir($src, $dest);
+    } else {
+        os_mkdir($dest);
+        @exec('cp -a ' . escapeshellarg($src) . '/. ' . escapeshellarg($dest . '/'));
+    }
     os_write_policies($dest);
     return is_file($dest . '/firefox.exe') ? $dest : null;
 }
@@ -3585,8 +3598,12 @@ function os_bundle_php_windows($project)
     $src = os_ensure_php_windows();
     if ($src === null) return null;
     $dest = rtrim($project, '/') . '/php';
-    os_mkdir($dest);
-    @exec('cp -a ' . escapeshellarg($src) . '/. ' . escapeshellarg($dest . '/'));
+    if (DIRECTORY_SEPARATOR === '\\') {
+        os_copy_dir($src, $dest);
+    } else {
+        os_mkdir($dest);
+        @exec('cp -a ' . escapeshellarg($src) . '/. ' . escapeshellarg($dest . '/'));
+    }
     return is_file($dest . '/php.exe') ? $dest : null;
 }
 
@@ -4464,6 +4481,25 @@ function os_build()
  * ===================================================================== */
 
 function os_null() { return DIRECTORY_SEPARATOR == chr(92) ? 'nul' : '/dev/null'; }
+
+function os_copy_dir($src, $dst)
+{
+    if (is_dir($src)) {
+        os_mkdir($dst);
+        $items = @scandir($src);
+        if (is_array($items)) {
+            foreach ($items as $item) {
+                if ($item === '.' || $item === '..') continue;
+                os_copy_dir($src . DIRECTORY_SEPARATOR . $item, $dst . DIRECTORY_SEPARATOR . $item);
+            }
+        }
+        return;
+    }
+    if (is_file($src)) {
+        os_mkdir(dirname($dst));
+        @copy($src, $dst);
+    }
+}
 
 function os_rrm($path)
 {
