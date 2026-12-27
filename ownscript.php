@@ -1744,6 +1744,8 @@ function os_manifest_normalize(array $manifest)
         $rawPort = $manifest['server']['port'] ?? $port;
         $manifest['server']['port'] = os_port_is_auto($rawPort) ? 0 : (int) $rawPort;
         $manifest['server']['docroot'] = (string) ($manifest['server']['docroot'] ?? ('usr/share/' . $name . '/app'));
+        $manifest['server']['tokenParam'] = (string) ($manifest['server']['tokenParam'] ?? OWNSCRIPT_TOKEN_PARAM);
+        $manifest['server']['token'] = (string) ($manifest['server']['token'] ?? OWNSCRIPT_TOKEN_VALUE);
     }
 
     $manifest['browser'] = is_array($manifest['browser'] ?? null) ? $manifest['browser'] : [];
@@ -4303,6 +4305,14 @@ function os_build()
     $manifest = os_manifest_normalize($manifest);
     $name = $manifest['name'] ?? basename($project);
     $version = (string) ($manifest['version'] ?? '0.1.0');
+
+    // Always clean previous build artifacts to avoid RAM/disk bloat
+    $buildDir = rtrim($project, '/\\') . DIRECTORY_SEPARATOR . 'build';
+    $distDir = rtrim($project, '/\\') . DIRECTORY_SEPARATOR . 'dist';
+    os_info('Cleaning previous build folders...');
+    os_rrm($buildDir);
+    os_rrm($distDir);
+    os_ok('Build folders cleaned.');
     $optVersion = os_opt('version', null);
     if ($optVersion !== null) {
         $version = trim((string) $optVersion);
