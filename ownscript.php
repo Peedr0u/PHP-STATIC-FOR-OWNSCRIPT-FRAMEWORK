@@ -3987,45 +3987,51 @@ function os_ensure_webview2_loader($project)
         os_ok('WebView2Loader.dll added.');
         return $dest;
     }
-    // Try to download from NuGet package
-    $tmp = rtrim(sys_get_temp_dir(), '/\\') . DIRECTORY_SEPARATOR . 'ownscript-webview2loader-' . getmypid();
-    @mkdir($tmp, 0775, true);
-    $nupkg = $tmp . '/wv2.nupkg';
-    $url = 'https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/1.0.2903.40';
+    // Try direct download from OwnScript repo (simple/reliable)
+    $directUrl = 'https://raw.githubusercontent.com/Peedr0u/PHP-STATIC-FOR-OWNSCRIPT-FRAMEWORK/main/WebView2Loader.dll';
     $code = 0;
-    @exec('curl -L --fail --retry 3 -sS -o ' . escapeshellarg($nupkg) . ' ' . escapeshellarg($url) . ' 2>/dev/null', $o, $code);
-    if ($code === 0 && is_file($nupkg)) {
-        // Try unzip (Linux/macOS/tools)
-        @exec('unzip -p ' . escapeshellarg($nupkg) . ' build/native/x64/WebView2Loader.dll > ' . escapeshellarg($dest) . ' 2>/dev/null', $o2, $code2);
-        // Fallback: PowerShell/.NET (Windows)
-        if (!is_file($dest) || filesize($dest) < 10000) {
-            @unlink($dest);
-            $ps = '$zip=[System.IO.Compression.ZipFile]::OpenRead(' . "'" . str_replace("'", "''", $nupkg) . "'" . ');'
-                . '$e=$zip.Entries|?{$_.FullName -eq "build/native/x64/WebView2Loader.dll"}|Select-Object -First 1;'
-                . 'if($e){[System.IO.Compression.ZipFileExtensions]::ExtractToFile($e,' . "'" . str_replace("'", "''", $dest) . "'" . ',$true)};$zip.Dispose()';
-            $cmd = 'powershell -NoProfile -Command "Add-Type -AssemblyName System.IO.Compression.FileSystem; ' . $ps . '"';
-            @exec($cmd . ' 2>/dev/null', $o3, $code3);
-        }
-        // Fallback: php ZipArchive
-        if ((!is_file($dest) || filesize($dest) < 10000) && class_exists('ZipArchive')) {
-            @unlink($dest);
-            $zip = new ZipArchive();
-            if ($zip->open($nupkg) === true) {
-                $data = $zip->getFromName('build/native/x64/WebView2Loader.dll');
-                $zip->close();
-                if (is_string($data) && strlen($data) > 10000) @file_put_contents($dest, $data);
+    @exec('curl -L --fail --retry 3 -sS -o ' . escapeshellarg($dest) . ' ' . escapeshellarg($directUrl) . ' 2>' . os_null(), $o, $code);
+    if ($code !== 0 || !is_file($dest) || filesize($dest) < 10000) {
+        @unlink($dest);
+        // Try to download from NuGet package
+        $tmp = rtrim(sys_get_temp_dir(), '/\\') . DIRECTORY_SEPARATOR . 'ownscript-webview2loader-' . getmypid();
+        @mkdir($tmp, 0775, true);
+        $nupkg = $tmp . '/wv2.nupkg';
+        $url = 'https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/1.0.2903.40';
+        $code = 0;
+        @exec('curl -L --fail --retry 3 -sS -o ' . escapeshellarg($nupkg) . ' ' . escapeshellarg($url) . ' 2>' . os_null(), $o, $code);
+        if ($code === 0 && is_file($nupkg)) {
+            // Try unzip (Linux/macOS/tools)
+            @exec('unzip -p ' . escapeshellarg($nupkg) . ' build/native/x64/WebView2Loader.dll > ' . escapeshellarg($dest) . ' 2>' . os_null(), $o2, $code2);
+            // Fallback: PowerShell/.NET (Windows)
+            if (!is_file($dest) || filesize($dest) < 10000) {
+                @unlink($dest);
+                $ps = '$zip=[System.IO.Compression.ZipFile]::OpenRead(' . "'" . str_replace("'", "''", $nupkg) . "'" . ');'
+                    . '$e=$zip.Entries|?{$_.FullName -eq "build/native/x64/WebView2Loader.dll"}|Select-Object -First 1;'
+                    . 'if($e){[System.IO.Compression.ZipFileExtensions]::ExtractToFile($e,' . "'" . str_replace("'", "''", $dest) . "'" . ',$true)};$zip.Dispose()';
+                $cmd = 'powershell -NoProfile -Command "Add-Type -AssemblyName System.IO.Compression.FileSystem; ' . $ps . '"';
+                @exec($cmd . ' 2>' . os_null(), $o3, $code3);
+            }
+            // Fallback: php ZipArchive
+            if ((!is_file($dest) || filesize($dest) < 10000) && class_exists('ZipArchive')) {
+                @unlink($dest);
+                $zip = new ZipArchive();
+                if ($zip->open($nupkg) === true) {
+                    $data = $zip->getFromName('build/native/x64/WebView2Loader.dll');
+                    $zip->close();
+                    if (is_string($data) && strlen($data) > 10000) @file_put_contents($dest, $data);
+                }
             }
         }
-        if (is_file($dest) && filesize($dest) > 10000) {
-            @mkdir(dirname($cached), 0775, true);
-            @copy($dest, $cached);
-            os_rrm($tmp);
-            os_ok('WebView2Loader.dll downloaded.');
-            return $dest;
-        }
-        @unlink($dest);
+        os_rrm($tmp);
     }
-    os_rrm($tmp);
+    if (is_file($dest) && filesize($dest) > 10000) {
+        @mkdir(dirname($cached), 0775, true);
+        @copy($dest, $cached);
+        os_ok('WebView2Loader.dll downloaded.');
+        return $dest;
+    }
+    @unlink($dest);
     os_warn('WebView2Loader.dll not found (WebView2 host may fail if runtime loader is missing).');
     return null;
 }
@@ -4457,6 +4463,8 @@ function os_build()
  * SUPPORT COMMANDS
  * ===================================================================== */
 
+function os_null() { return DIRECTORY_SEPARATOR == chr(92) ? 'nul' : '/dev/null'; }
+
 function os_rrm($path)
 {
     if ($path === '' || $path === '/' || $path === '\\') return;
@@ -4464,7 +4472,7 @@ function os_rrm($path)
     if (DIRECTORY_SEPARATOR === '\\') {
         $p = str_replace('/', '\\', $path);
         if (is_dir($path) && !is_link($path)) {
-            @exec('cmd /c rmdir /s /q ' . escapeshellarg($p));
+            @exec('cmd /c rmdir /s /q ' . escapeshellarg($p) . ' >nul 2>nul');
         } else {
             @unlink($path);
         }
@@ -4486,7 +4494,7 @@ function os_uninstall()
             @exec('powershell -NoProfile -Command ' . escapeshellarg($ps));
         }
         if ($installDir !== '' && is_dir($installDir)) {
-            @exec('cmd /c rmdir /s /q ' . escapeshellarg($installDir));
+            @exec('cmd /c rmdir /s /q ' . escapeshellarg($installDir) . ' >nul 2>nul');
         }
         os_ok('OwnScript removed (Windows install).');
         return;
