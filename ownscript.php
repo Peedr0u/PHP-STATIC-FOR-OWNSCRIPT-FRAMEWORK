@@ -2637,11 +2637,28 @@ function os_launch_firefox($url, $project, $name, $port = null)
 
 function os_play()
 {
-    echo PHP_EOL . os_cyan('PLAY') . PHP_EOL;
-    $start = is_dir(os_apps_dir()) ? os_apps_dir() : (getcwd() ?: os_home());
-    $project = os_finder($start, 'Select the project folder');
-    if ($project === null) {
-        os_warn('Cancelled.');
+    echo PHP_EOL . os_cyan('▶️  PLAY') . PHP_EOL;
+    $cwd = getcwd() ?: os_home();
+    echo os_yellow('📁 Execute project in this current folder? (y/n): ');
+    $line = fgets(STDIN);
+    if ($line === false) { echo PHP_EOL; exit(0); }
+    $ans = strtolower(trim($line));
+    $inCurrent = in_array($ans, ['y', 'yes', 's', 'sim'], true);
+
+    if ($inCurrent) {
+        $name = os_read('Project name');
+        $candidate = rtrim($cwd, '/\\') . DIRECTORY_SEPARATOR . $name;
+        $project = is_dir($candidate) ? $candidate : (is_dir($name) ? $name : $candidate);
+    } else {
+        $base = os_read('Project folder path');
+        $base = os_expand_home(trim($base));
+        $name = os_read('Project name');
+        $candidate = rtrim($base, '/\\') . DIRECTORY_SEPARATOR . $name;
+        $project = is_dir($candidate) ? $candidate : (is_dir($name) ? $name : $candidate);
+    }
+
+    if ($project === null || $project === '' || !is_dir($project)) {
+        os_error('Project not found: ' . (string)$project);
         return;
     }
     $project = rtrim($project, '/');
@@ -3962,9 +3979,10 @@ function os_apply_go_winres($exePath, $project)
 function os_ensure_webview2_loader($project)
 {
     $dest = rtrim($project, '/') . '/WebView2Loader.dll';
-    if (is_file($dest)) return $dest;
+    if (is_file($dest) && filesize($dest) > 10000) return $dest;
+    if (is_file($dest)) @unlink($dest); // broken/empty
     $cached = os_apps_dir() . '/bin/WebView2Loader.dll';
-    if (is_file($cached)) {
+    if (is_file($cached) && filesize($cached) > 10000) {
         @copy($cached, $dest);
         os_ok('WebView2Loader.dll added.');
         return $dest;
@@ -3977,14 +3995,35 @@ function os_ensure_webview2_loader($project)
     $code = 0;
     @exec('curl -L --fail --retry 3 -sS -o ' . escapeshellarg($nupkg) . ' ' . escapeshellarg($url) . ' 2>/dev/null', $o, $code);
     if ($code === 0 && is_file($nupkg)) {
+        // Try unzip (Linux/macOS/tools)
         @exec('unzip -p ' . escapeshellarg($nupkg) . ' build/native/x64/WebView2Loader.dll > ' . escapeshellarg($dest) . ' 2>/dev/null', $o2, $code2);
+        // Fallback: PowerShell/.NET (Windows)
+        if (!is_file($dest) || filesize($dest) < 10000) {
+            @unlink($dest);
+            $ps = '$zip=[System.IO.Compression.ZipFile]::OpenRead(' . "'" . str_replace("'", "''", $nupkg) . "'" . ');'
+                . '$e=$zip.Entries|?{$_.FullName -eq "build/native/x64/WebView2Loader.dll"}|Select-Object -First 1;'
+                . 'if($e){[System.IO.Compression.ZipFileExtensions]::ExtractToFile($e,' . "'" . str_replace("'", "''", $dest) . "'" . ',$true)};$zip.Dispose()';
+            $cmd = 'powershell -NoProfile -Command "Add-Type -AssemblyName System.IO.Compression.FileSystem; ' . $ps . '"';
+            @exec($cmd . ' 2>/dev/null', $o3, $code3);
+        }
+        // Fallback: php ZipArchive
+        if ((!is_file($dest) || filesize($dest) < 10000) && class_exists('ZipArchive')) {
+            @unlink($dest);
+            $zip = new ZipArchive();
+            if ($zip->open($nupkg) === true) {
+                $data = $zip->getFromName('build/native/x64/WebView2Loader.dll');
+                $zip->close();
+                if (is_string($data) && strlen($data) > 10000) @file_put_contents($dest, $data);
+            }
+        }
         if (is_file($dest) && filesize($dest) > 10000) {
-            @mkdir(os_apps_dir() . '/bin', 0775, true);
+            @mkdir(dirname($cached), 0775, true);
             @copy($dest, $cached);
             os_rrm($tmp);
             os_ok('WebView2Loader.dll downloaded.');
             return $dest;
         }
+        @unlink($dest);
     }
     os_rrm($tmp);
     os_warn('WebView2Loader.dll not found (WebView2 host may fail if runtime loader is missing).');
