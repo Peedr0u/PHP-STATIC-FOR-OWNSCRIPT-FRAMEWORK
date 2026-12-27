@@ -672,6 +672,10 @@ function os_profiles_dir()
 
 function os_have($bin)
 {
+    if (DIRECTORY_SEPARATOR === '\\') {
+        $output = @shell_exec('where ' . escapeshellarg($bin) . ' 2>nul');
+        return is_string($output) && trim($output) !== '';
+    }
     $output = @shell_exec('command -v ' . escapeshellarg($bin) . ' 2>/dev/null');
     return is_string($output) && trim($output) !== '';
 }
@@ -3545,9 +3549,7 @@ function os_ensure_php_windows()
     $binary = $dest . '/php.exe';
     if (is_file($binary)) { os_ensure_vcruntime_windows($dest); return $dest; }
 
-    if (!os_confirm('Windows PHP was not found in ~/apps/php-win64. Download it now?', true)) {
-        return null;
-    }
+    os_info('Windows PHP not found locally. Downloading...');
     if (!os_have('curl')) { os_error('curl is required to download PHP.'); return null; }
     $url = 'https://windows.php.net/downloads/releases/archives/php-8.3.0-nts-Win32-vs16-x64.zip';
     os_mkdir($dest);
