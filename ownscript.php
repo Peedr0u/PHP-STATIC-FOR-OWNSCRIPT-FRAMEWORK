@@ -4526,7 +4526,18 @@ function os_rrm($path)
         }
         return;
     }
-    os_rrm($path);
+    // Linux/macOS: unlink files and links (never follow a link's target)
+    if (is_link($path) || !is_dir($path)) {
+        @unlink($path);
+        return;
+    }
+    $items = @scandir($path);
+    if ($items === false) return;
+    foreach ($items as $item) {
+        if ($item === '.' || $item === '..') continue;
+        os_rrm($path . DIRECTORY_SEPARATOR . $item);
+    }
+    @rmdir($path);
 }
 
 function os_uninstall()
