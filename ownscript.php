@@ -698,10 +698,9 @@ function os_put($path, $content, $mode = null)
         throw new RuntimeException('Could not write: ' . $path);
     }
     if (!@rename($tmp, $path)) {
+        $copied = @copy($tmp, $path);
         @unlink($tmp);
-        @copy($tmp, $path);
-        @unlink($tmp);
-        if (!is_file($path)) throw new RuntimeException('Could not save: ' . $path);
+        if (!$copied) throw new RuntimeException('Could not save: ' . $path);
     }
     if ($mode !== null) @chmod($path, $mode);
 }
@@ -911,6 +910,67 @@ function os_app_dir($project)
     $project = rtrim($project, '/');
     $candidate = $project . '/usr/share/' . basename($project) . '/app';
     return is_dir($candidate) ? $candidate : $project;
+}
+
+/**
+ * URL token (?tokenParam=token) of "server" apps. ownscript.json is the source of truth:
+ * a missing or default token is replaced by a random one and saved there, then the
+ * values are copied into index.php, AppRun and launcher.ps1.
+ * Returns "param=token", or null when ownscript.json is invalid.
+ */
+function os_sync_url_token($project)
+{
+    $project = rtrim($project, '/');
+    $manifest = os_manifest($project);
+    if ($manifest === null) {
+        if (!is_file($project . '/ownscript.json')) return OWNSCRIPT_TOKEN_PARAM . '=' . OWNSCRIPT_TOKEN_VALUE;
+        os_error('ownscript.json is not valid JSON: ' . json_last_error_msg());
+        return null;
+    }
+    $server = is_array($manifest['server'] ?? null) ? $manifest['server'] : [];
+    $param = (string) ($server['tokenParam'] ?? '');
+    if ($param === '') $param = OWNSCRIPT_TOKEN_PARAM;
+    $token = (string) ($server['token'] ?? '');
+    $generate = $token === '' || $token === OWNSCRIPT_TOKEN_VALUE;
+    if ($generate) $token = bin2hex(random_bytes(16));
+
+    // These values are written into PHP, shell and PowerShell code.
+    if (!preg_match('/^[A-Za-z0-9_-]+$/D', $param) || !preg_match('/^[A-Za-z0-9_-]+$/D', $token)) {
+        os_error('ownscript.json: server.tokenParam and server.token accept only letters, numbers, "-" and "_".');
+        return null;
+    }
+
+    $index = $project . '/usr/share/' . os_project_name($project) . '/app/index.php';
+    $code = is_file($index) ? (string) file_get_contents($index) : '';
+    // Check with the token typed inside index.php, made by earlier versions.
+    $oldGuard = '~\$token = \$_GET\[\'[^\'\r\n]*\'\] \?\? \'\';\s*if \(\$token !== \'[^\'\r\n]*\'\) \{\s*http_response_code\(404\);\s*exit\(\'404 Not Found\'\);\s*\}~';
+    $hasOldGuard = preg_match($oldGuard, $code) === 1;
+    if (!$hasOldGuard && strpos($code, "dirname(__DIR__, 4) . '/ownscript.json'") === false) {
+        os_warn('index.php has no standard OwnScript token check; token was not applied.');
+        return $param . '=' . ($generate ? OWNSCRIPT_TOKEN_VALUE : $token);
+    }
+
+    // index.php reads both values from ownscript.json, so both must be there.
+    if ($generate || (string) ($server['tokenParam'] ?? '') === '') {
+        $manifest['server'] = array_merge($server, ['tokenParam' => $param, 'token' => $token]);
+        os_manifest_write($project, $manifest);
+        os_ok('URL token saved in ownscript.json');
+    }
+
+    $replace = function ($file, $pattern, $build, $mode = null) {
+        if (!is_file($file)) return;
+        $old = (string) file_get_contents($file);
+        $new = preg_replace_callback($pattern, $build, $old);
+        if ($new !== null && $new !== $old) os_put($file, $new, $mode);
+    };
+    $body = trim(preg_replace('~^<\?php|\?>\s*$~', '', $GLOBALS['OS_INDEX_GUARD']));
+    $replace($index, $oldGuard, fn($m) => $body);
+    $replace($project . '/AppRun', '~(APP_URL="http://127\.0\.0\.1:\$PORT/\?)[^"\r\n]*(")~',
+        fn($m) => $m[1] . $param . '=' . $token . $m[2], 0755);
+    $replace($project . '/launcher.ps1', '~^(\$TokenParam = \')[^\'\r\n]*(\')~m', fn($m) => $m[1] . $param . $m[2]);
+    $replace($project . '/launcher.ps1', '~^(\$TokenValue = \')[^\'\r\n]*(\')~m', fn($m) => $m[1] . $token . $m[2]);
+
+    return $param . '=' . $token;
 }
 
 function os_project_name($dir)
@@ -1595,6 +1655,7 @@ $ErrorActionPreference = 'Stop'
 try {
 $Here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Name = '{{NAME}}'
+$Modality = '{{MODALITY}}'
 $Port = {{PORT}}
 if ($Modality -ne 'static' -and ($Port -eq 0 -or $Port -eq '0' -or $Port -eq 'auto')) {
   $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
@@ -1602,7 +1663,6 @@ if ($Modality -ne 'static' -and ($Port -eq 0 -or $Port -eq '0' -or $Port -eq 'au
   $Port = $listener.LocalEndpoint.Port
   $listener.Stop()
 }
-$Modality = '{{MODALITY}}'
 $TokenParam = '{{TOKEN_PARAM}}'
 $TokenValue = '{{TOKEN_VALUE}}'
 $AppDir = Join-Path $Here "usr\share\$Name\app"
@@ -1812,11 +1872,38 @@ function os_tpl_manifest($name, $modality, $port, $buttons, $platform = 'linux')
 
 $GLOBALS['OS_INDEX_GUARD'] = <<<'GUARD'
 <?php
-$token = $_GET['{{TOKEN_PARAM}}'] ?? '';
-if ($token !== '{{TOKEN_VALUE}}') {
+// Lê o token definido no ownscript.json (na raiz do app)
+$json = @file_get_contents(dirname(__DIR__, 4) . '/ownscript.json');
+$config = is_string($json) ? json_decode($json, true) : null;
+$param = (string) ($config['server']['tokenParam'] ?? '');
+$token = (string) ($config['server']['token'] ?? '');
+
+// 1. O JSON não informou o nome do parâmetro? Bloqueia.
+if ($param === '') {
     http_response_code(404);
     exit('404 Not Found');
 }
+
+// 2. O JSON não informou o token? Bloqueia.
+if ($token === '') {
+    http_response_code(404);
+    exit('404 Not Found');
+}
+
+// 3. Pega o que foi escrito no endereço.
+if (isset($_GET[$param])) {
+    $tokenDoEndereco = $_GET[$param];
+} else {
+    $tokenDoEndereco = '';
+}
+
+// 4. É diferente do token do ownscript.json? Bloqueia.
+if ($tokenDoEndereco !== $token) {
+    http_response_code(404);
+    exit('404 Not Found');
+}
+
+// Se chegou até aqui, o token está certo e a página continua.
 ?>
 
 GUARD;
@@ -2158,8 +2245,8 @@ function os_tpl_readme($name, $modality, $port, $buttons, $platform = 'linux')
     }
     if ($modality === 'server') {
         $text .= "## Security\n\n";
-        $text .= "`index.php` only answers requests that carry the query token\n";
-        $text .= "`" . OWNSCRIPT_TOKEN_PARAM . "=" . OWNSCRIPT_TOKEN_VALUE . "`. Requests without it receive a 404.\n\n";
+        $text .= "`index.php` only answers requests that carry the query token set in\n";
+        $text .= "`ownscript.json` (`server.tokenParam` and `server.token`). Requests without it receive a 404.\n\n";
         $text .= "The API requires the `X-Ownscript-Token` header and an allowed origin\n";
         $text .= "(`http://127.0.0.1:" . $port . "` or `http://localhost:" . $port . "`),\n";
         $text .= "enforced by `app/api/_common.php`.\n\n";
@@ -2328,6 +2415,7 @@ function os_create_project($name, $parent, $modality, $buttons, $port, $platform
         if ($platform !== 'windows') {
             os_copy_tool_bundle($project);
         }
+        if ($modality === 'server') os_sync_url_token($project);
     } catch (Throwable $error) {
         if (is_dir($project)) os_rrm($project);
         throw $error;
@@ -2494,12 +2582,13 @@ function os_new_app()
     echo '   │       ├── app/' . PHP_EOL;
     echo '   │       └── profile/' . PHP_EOL;
     if ($modality !== 'static') {
+        $query = $modality === 'server' ? os_sync_url_token($project) : '';
         if ((int)$port === 0) {
-            $local = 'http://127.0.0.1:<auto-port>/' . ($modality === 'server' ? ('?' . OWNSCRIPT_TOKEN_PARAM . '=' . OWNSCRIPT_TOKEN_VALUE) : '');
+            $local = 'http://127.0.0.1:<auto-port>/' . ($modality === 'server' ? ('?' . $query) : '');
         } else {
             $local = 'http://127.0.0.1:' . $port . '/';
             if ($modality === 'server') {
-                $local .= '?' . OWNSCRIPT_TOKEN_PARAM . '=' . OWNSCRIPT_TOKEN_VALUE;
+                $local .= '?' . $query;
             }
         }
         echo PHP_EOL . os_cyan('🌐 Local URL: ') . $local . PHP_EOL;
@@ -2676,6 +2765,12 @@ function os_play()
     $modality = $manifest['modality'] ?? null;
     $appDir = os_app_dir($project);
 
+    $query = '';
+    if (($modality ?? (is_file($appDir . '/index.php') ? 'server' : 'static')) === 'server') {
+        $query = os_sync_url_token($project);
+        if ($query === null) return;
+    }
+
     if (PHP_OS_FAMILY === 'Windows' || DIRECTORY_SEPARATOR === '\\') {
         $exe = $project . '/' . $name . '.exe';
         $cmd = $project . '/' . $name . '.cmd';
@@ -2710,7 +2805,7 @@ function os_play()
         if ($port === 0) { $port = os_pick_free_port(); os_ok('Auto port selected: ' . $port); }
         $url = 'http://127.0.0.1:' . $port . '/';
         if ($modality === 'server') {
-            $url .= '?' . OWNSCRIPT_TOKEN_PARAM . '=' . OWNSCRIPT_TOKEN_VALUE;
+            $url .= '?' . $query;
         }
         if (!os_port_in_use($port)) {
             $pid = os_start_server($appDir, $name, $port, os_php_binary($project));
@@ -4199,7 +4294,8 @@ function os_build_nfpm($project, $name, $version, $format)
     // Refresh launcher/desktop
     os_put($root . '/AppRun', os_render(os_tpl_apprun(), [
         'NAME' => $name, 'PORT' => $port, 'MODALITY' => $modality,
-        'TOKEN_PARAM' => OWNSCRIPT_TOKEN_PARAM, 'TOKEN_VALUE' => OWNSCRIPT_TOKEN_VALUE,
+        'TOKEN_PARAM' => $manifest['server']['tokenParam'] ?? OWNSCRIPT_TOKEN_PARAM,
+        'TOKEN_VALUE' => $manifest['server']['token'] ?? OWNSCRIPT_TOKEN_VALUE,
     ]), 0755);
     os_put($root . '/' . $name . '.desktop', os_tpl_desktop($name, $version));
 
@@ -4300,6 +4396,10 @@ function os_build()
     if ($manifest === null) {
         os_error('ownscript.json not found in ' . $project);
         return;
+    }
+    if (($manifest['modality'] ?? (is_file(os_app_dir($project) . '/index.php') ? 'server' : 'static')) === 'server') {
+        if (os_sync_url_token($project) === null) return;
+        $manifest = os_manifest($project);
     }
 
     $manifest = os_manifest_normalize($manifest);
@@ -4426,6 +4526,7 @@ function os_build()
         [$iconFile, $appDir . '/.DirIcon'],
         [$project . '/usr/share/' . $name . '/app', $appDir . '/usr/share/' . $name . '/app'],
         [$project . '/usr/share/' . $name . '/profile', $appDir . '/usr/share/' . $name . '/profile'],
+        [$project . '/ownscript.json', $appDir . '/ownscript.json'],
     ];
     foreach ($copies as [$source, $target]) { @exec('cp -a ' . escapeshellarg($source) . ' ' . escapeshellarg($target)); }
     if ($php !== null) {
@@ -4435,7 +4536,8 @@ function os_build()
     }
     os_put($appDir . '/AppRun', os_render(os_tpl_apprun(), [
         'NAME' => $name, 'PORT' => $port, 'MODALITY' => $modality,
-        'TOKEN_PARAM' => OWNSCRIPT_TOKEN_PARAM, 'TOKEN_VALUE' => OWNSCRIPT_TOKEN_VALUE,
+        'TOKEN_PARAM' => $manifest['server']['tokenParam'] ?? OWNSCRIPT_TOKEN_PARAM,
+        'TOKEN_VALUE' => $manifest['server']['token'] ?? OWNSCRIPT_TOKEN_VALUE,
     ]), 0755);
     os_put($appDir . '/' . $name . '.desktop', os_tpl_desktop($name, $version));
     $bundle = os_tool_bundle_dir();
